@@ -1,36 +1,74 @@
+version: "3.7" # Swarm 兼容版本
+
 services:
   db:
-    image: postgres:16
+    # 修改：從 image 換成 build，Runner 會先建置這個 Image
+    build: ./db # 指向 db/Dockerfile 所在的資料夾
+    # image: ghcr.io/YOUR_USER/db:latest  # CI/CD 流程最終使用的 Image tag
+    
     environment:
       POSTGRES_DB: namesdb
       POSTGRES_USER: user
       POSTGRES_PASSWORD: pass
+      
     volumes:
+      # 【保留】Volume 持久化設定
       - dbdata:/var/lib/postgresql/data
-      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      # 【已移除】原本的 ./db/init.sql 掛載，因為已內建到 Image
+      
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U user -d namesdb"]
       interval: 5s
       timeout: 3s
       retries: 10
-
+      
+    networks: 
+      - app_overlay_net
+      
+    deploy: 
+      replicas: 1 # DB 只需要一個副本
+      placement:
+        constraints:
+          - "node.labels.role == db" # 【關鍵】強制部署到 Worker 節點
+          
   backend:
-    build: ./backend
+    # 預設使用 Registry 上的 Image
+    image: ghcr.io/YOUR_USER/backend:latest 
     environment:
-      POSTGRES_HOST: db
+      # 連線資訊，HOST 設為 DB 服務名稱 'db'
+      POSTGRES_HOST: db 
       POSTGRES_DB: namesdb
       POSTGRES_USER: user
       POSTGRES_PASSWORD: pass
-    depends_on:
-      - db
-
+      
+    networks: 
+      - app_overlay_net
+      
+    deploy: 
+      replicas: 3 # HA/負載平衡
+      
   frontend:
-    build: ./frontend
+    # 預設使用 Registry 上的 Image
+    image: ghcr.io/YOUR_USER/frontend:latest
     ports:
-      - "8080:80"
-    depends_on:
-      - backend
-
+      # 外部入口 (Published: 8080)
+      - target: 80 
+        published: 8080
+        protocol: tcp
+        mode: ingress 
+        
+    networks: 
+      - app_overlay_net
+      
+    deploy: 
+      replicas: 3 # HA/負載平衡
+      
+# --- 頂層區塊定義 ---
 
 volumes:
   dbdata:
+    external: false
+
+networks:
+  app_overlay_net:
+    driver: overlay # 啟用跨節點通訊
